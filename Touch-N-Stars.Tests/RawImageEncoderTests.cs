@@ -350,6 +350,84 @@ public class RawImageEncoderTests
             RawImageEncoder.ComputeRegionStats(new[] { new ushort[4] }, 2, 2, 16, pattern, 0, 0, 2, 2, "img"));
     }
 
+    // Expected pixels come from the app's loupeSourceRegion (regionStats.js) for the same loupe,
+    // with the fractions the app sends for it: left/top = (center - half) / natural size and
+    // width/height = loupe size / natural size.
+    [Theory]
+    [InlineData(0.4876875, 0.4815126050420169, 0.025, 0.03734827264239029, 6224, 4168, 3035, 2007, 156, 156)]
+    [InlineData(-0.01875, 0.9523809523809523, 0.05, 0.07469654528478058, 6224, 4168, 0, 3970, 194, 198)]
+    [InlineData(0.4605, 0.44666666666666666, 0.08, 0.10666666666666667, 4000, 3000, 1842, 1340, 320, 320)]
+    [InlineData(0.19164583333333332, 0.16294444444444445, 0.03333333333333333, 0.044444444444444446, 4000, 3000, 767, 489, 133, 133)]
+    public void MapFractionalRegion_MatchesTheAppsPixelMapping(double fx, double fy, double fw, double fh,
+                                                               int width, int height, int x, int y, int w, int h)
+    {
+        var region = RawImageEncoder.MapFractionalRegion(fx, fy, fw, fh, width, height);
+
+        Assert.Equal((x, y, w, h), (region.X, region.Y, region.W, region.H));
+    }
+
+    [Fact]
+    public void MapFractionalRegion_WholeFrame()
+    {
+        var region = RawImageEncoder.MapFractionalRegion(0, 0, 1, 1, 6224, 4168);
+
+        Assert.Equal((0, 0, 6224, 4168), (region.X, region.Y, region.W, region.H));
+    }
+
+    [Fact]
+    public void MapFractionalRegion_SquareKeepsItsSizeWhereverItSits()
+    {
+        // 78.4 px wide: rounding both edges separately would give 78 or 79 depending on position.
+        double fw = 78.4 / 4000, fh = 78.4 / 3000;
+        for (double fx = 0.1; fx < 0.9; fx += 0.0137)
+        {
+            var region = RawImageEncoder.MapFractionalRegion(fx, 0.4, fw, fh, 4000, 3000);
+            Assert.Equal((78, 78), (region.W, region.H));
+        }
+    }
+
+    [Fact]
+    public void MapFractionalRegion_TinyRegionIsAtLeastOnePixel()
+    {
+        var region = RawImageEncoder.MapFractionalRegion(0.5, 0.5, 1e-9, 1e-9, 4000, 3000);
+
+        Assert.Equal((2000, 1500, 1, 1), (region.X, region.Y, region.W, region.H));
+    }
+
+    [Fact]
+    public void MapFractionalRegion_HugeValuesClampInsteadOfOverflowing()
+    {
+        var region = RawImageEncoder.MapFractionalRegion(-1e300, -1e300, 1e301, 1e301, 6, 4);
+
+        Assert.Equal((0, 0, 6, 4), (region.X, region.Y, region.W, region.H));
+    }
+
+    [Theory]
+    [InlineData(1.0, 0.0, 0.1, 0.1)]            // right of the image
+    [InlineData(0.0, -0.5, 0.2, 0.5)]           // ends exactly at the top edge
+    [InlineData(0.0, 0.0, 0.0, 0.1)]            // zero width
+    [InlineData(0.0, 0.0, 0.1, -0.1)]           // negative height
+    [InlineData(double.NaN, 0.0, 0.1, 0.1)]
+    [InlineData(0.0, 0.0, double.PositiveInfinity, 0.1)]
+    public void MapFractionalRegion_RejectsRegionsWithoutPixels(double fx, double fy, double fw, double fh)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => RawImageEncoder.MapFractionalRegion(fx, fy, fw, fh, 6, 4));
+    }
+
+    [Fact]
+    public void MapFractionalRegion_MeasuresTheMappedPixels()
+    {
+        var region = RawImageEncoder.MapFractionalRegion(1.0 / 6, 0.25, 0.5, 0.5, 6, 4);
+        Assert.Equal((1, 1, 3, 2), (region.X, region.Y, region.W, region.H));
+
+        var result = RawImageEncoder.ComputeRegionStats(new[] { Ramp(6, 4) }, 6, 4, 16, null,
+                                                        region.X, region.Y, region.W, region.H, "img");
+        var s = Assert.Single(result.Stats);
+        Assert.Equal(6, s.Count);
+        Assert.Equal(101, s.Min);
+        Assert.Equal(203, s.Max);
+    }
+
     private static byte[] Gunzip(byte[] data)
     {
         using var input = new GZipStream(new MemoryStream(data), CompressionMode.Decompress);
