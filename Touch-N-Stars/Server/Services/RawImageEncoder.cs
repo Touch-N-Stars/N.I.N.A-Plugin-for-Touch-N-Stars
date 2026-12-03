@@ -164,6 +164,54 @@ namespace TouchNStars.Server.Services {
             [JsonProperty("h")] public int H { get; set; }
         }
 
+        /// <summary>
+        /// The region a client asks for, as fractions (0..1) of the frame: left, top, width,
+        /// height. The client only needs to know the image it displays, not the sensor size;
+        /// MapFractionalRegion turns it into pixels once the frame is loaded.
+        /// </summary>
+        public sealed class FractionalRegion {
+            public double X { get; init; }
+            public double Y { get; init; }
+            public double W { get; init; }
+            public double H { get; init; }
+        }
+
+        /// <summary>
+        /// Maps a region given as fractions of the frame (left, top, width, height) to
+        /// full-resolution pixels, clamped to the image. The size is rounded first and the
+        /// position second, around the region's center, so a square region keeps the same pixel
+        /// size wherever it sits instead of jittering by a pixel as the edges round separately.
+        /// Rounds half up, like the app's JavaScript mapping of the same square. A region
+        /// without any pixel of the image throws ArgumentOutOfRangeException, as
+        /// ComputeRegionStats does.
+        /// </summary>
+        public static Region MapFractionalRegion(double fx, double fy, double fw, double fh, int width, int height) {
+            if (!double.IsFinite(fx) || !double.IsFinite(fy) || !double.IsFinite(fw) || !double.IsFinite(fh)) {
+                throw new ArgumentOutOfRangeException(nameof(fx), "Region fractions must be finite numbers");
+            }
+            if (fw <= 0 || fh <= 0) {
+                throw new ArgumentOutOfRangeException(nameof(fw), "Region width and height must be positive");
+            }
+
+            // Double arithmetic throughout and a clamp before the cast, so absurd fractions
+            // cannot overflow int.
+            static (int Start, int End) Span(double start, double size, int extent) {
+                double pixels = Math.Max(1, RoundHalfUp(size * extent));
+                double first = RoundHalfUp((start + size / 2) * extent - pixels / 2);
+                double last = first + pixels;
+                return ((int)Math.Clamp(first, 0, extent), (int)Math.Clamp(last, 0, extent));
+            }
+
+            var (x0, x1) = Span(fx, fw, width);
+            var (y0, y1) = Span(fy, fh, height);
+            if (x1 <= x0 || y1 <= y0) {
+                throw new ArgumentOutOfRangeException(nameof(fx), "Region does not overlap the image");
+            }
+            return new Region { X = x0, Y = y0, W = x1 - x0, H = y1 - y0 };
+        }
+
+        private static double RoundHalfUp(double value) => Math.Floor(value + 0.5);
+
         public sealed class RegionChannelStats {
             [JsonProperty("channel")] public string Channel { get; set; }
             [JsonProperty("count")] public long Count { get; set; }

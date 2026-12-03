@@ -132,15 +132,15 @@ namespace TouchNStars.Server.Services {
         public Task<byte[]> GetLivestackAsync(string target, string filter, int maxDim, bool gzip, CancellationToken ct) =>
             EncodeSourceAsync(ResolveLivestack(target, filter), maxDim, gzip, ct);
 
-        public Task<RawImageEncoder.RegionStats> GetPreparedRegionStatsAsync(RawImageEncoder.Region region, CancellationToken ct) =>
+        public Task<RawImageEncoder.RegionStats> GetPreparedRegionStatsAsync(RawImageEncoder.FractionalRegion region, CancellationToken ct) =>
             RegionStatsAsync(ResolvePrepared(), region, ct);
 
         public Task<RawImageEncoder.RegionStats> GetHistoryRegionStatsAsync(string fileName, long? index, double? mean, double? median,
-                                                                            RawImageEncoder.Region region, CancellationToken ct) =>
+                                                                            RawImageEncoder.FractionalRegion region, CancellationToken ct) =>
             RegionStatsAsync(ResolveHistory(fileName, index, mean, median), region, ct);
 
         public Task<RawImageEncoder.RegionStats> GetLivestackRegionStatsAsync(string target, string filter,
-                                                                              RawImageEncoder.Region region, CancellationToken ct) =>
+                                                                              RawImageEncoder.FractionalRegion region, CancellationToken ct) =>
             RegionStatsAsync(ResolveLivestack(target, filter), region, ct);
 
         /// <summary>
@@ -273,17 +273,20 @@ namespace TouchNStars.Server.Services {
             EncodeCachedAsync($"{source.ImageId}|{maxDim}|{gzip}", ct, async () =>
                 EncodePixels(await source.Load().ConfigureAwait(false), source.ImageId, maxDim, gzip));
 
-        private static async Task<RawImageEncoder.RegionStats> RegionStatsAsync(RawSource source, RawImageEncoder.Region region,
+        private static async Task<RawImageEncoder.RegionStats> RegionStatsAsync(RawSource source, RawImageEncoder.FractionalRegion region,
                                                                                 CancellationToken ct) {
             SourcePixels pixels = source.CachePixels
                 ? await LoadPixelsCachedAsync(source, ct).ConfigureAwait(false)
                 : await source.Load().ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             try {
+                // Fractions become pixels only here, where the frame's size is known.
+                RawImageEncoder.Region rect = RawImageEncoder.MapFractionalRegion(
+                    region.X, region.Y, region.W, region.H, pixels.Width, pixels.Height);
                 // A whole 60 MP frame takes a moment; keep it off the request thread.
                 return await Task.Run(() => RawImageEncoder.ComputeRegionStats(
                     pixels.Planes, pixels.Width, pixels.Height, FrameBitDepthCached(source.ImageId, pixels), pixels.BayerPattern,
-                    region.X, region.Y, region.W, region.H, source.ImageId), ct).ConfigureAwait(false);
+                    rect.X, rect.Y, rect.W, rect.H, source.ImageId), ct).ConfigureAwait(false);
             } catch (ArgumentOutOfRangeException) {
                 throw new RawImageException(400, "region-outside-image", "The region does not overlap the image");
             }

@@ -20,9 +20,11 @@ namespace TouchNStars.Server.Controllers;
 ///   GET /api/raw-image/livestack?target=...&amp;filter=...&amp;maxDim=... — a Livestack stack
 /// The body is the binary container described in RawImageEncoder.WriteContainer.
 ///
-/// Each source also has a region-stats route that takes the same source parameters plus
-/// x, y, w, h in full-resolution pixels and answers JSON (RawImageEncoder.RegionStats):
-///   GET /api/raw-image/{prepared|history|livestack}/region-stats?x=...&amp;y=...&amp;w=...&amp;h=...
+/// Each source also has a region-stats route that takes the same source parameters plus the
+/// region as fx, fy, fw, fh: left, top, width and height as fractions (0..1) of the frame, mapped
+/// to full-resolution pixels by the plugin (RawImageEncoder.MapFractionalRegion). It answers
+/// JSON (RawImageEncoder.RegionStats) with the pixel region that was measured:
+///   GET /api/raw-image/{prepared|history|livestack}/region-stats?fx=...&amp;fy=...&amp;fw=...&amp;fh=...
 ///
 /// Errors are JSON: { success: false, code, error }.
 /// </summary>
@@ -71,18 +73,18 @@ public class RawImageController : WebApiController
             HttpContext.Request.QueryString["filter"],
             region, HttpContext.CancellationToken));
 
-    private async Task SendRegionStats(Func<RawImageEncoder.Region, Task<RawImageEncoder.RegionStats>> produce)
+    private async Task SendRegionStats(Func<RawImageEncoder.FractionalRegion, Task<RawImageEncoder.RegionStats>> produce)
     {
         try
         {
-            int? x = ParseInt("x"), y = ParseInt("y"), w = ParseInt("w"), h = ParseInt("h");
-            if (x == null || y == null || w == null || h == null || w <= 0 || h <= 0)
+            RawImageEncoder.FractionalRegion region = ParseRegion();
+            if (region == null)
             {
-                await SendError(400, "invalid-region", "x, y, w and h are required; w and h must be positive");
+                await SendError(400, "invalid-region",
+                    "fx, fy, fw and fh are required as fractions of the frame; fw and fh must be positive");
                 return;
             }
 
-            var region = new RawImageEncoder.Region { X = x.Value, Y = y.Value, W = w.Value, H = h.Value };
             RawImageEncoder.RegionStats stats = await produce(region);
 
             HttpContext.Response.StatusCode = 200;
@@ -145,10 +147,20 @@ public class RawImageController : WebApiController
         return Math.Min(value, MaxMaxDim);
     }
 
-    private int? ParseInt(string name) =>
-        int.TryParse(HttpContext.Request.QueryString[name], NumberStyles.Integer, CultureInfo.InvariantCulture, out int value)
-            ? value
-            : null;
+    // Null when a fraction is missing, not a finite number, or the size is not positive.
+    private RawImageEncoder.FractionalRegion ParseRegion()
+    {
+        double? fx = ParseFinite("fx"), fy = ParseFinite("fy"), fw = ParseFinite("fw"), fh = ParseFinite("fh");
+        if (fx == null || fy == null || fw == null || fh == null || fw <= 0 || fh <= 0)
+        {
+            return null;
+        }
+        return new RawImageEncoder.FractionalRegion { X = fx.Value, Y = fy.Value, W = fw.Value, H = fh.Value };
+    }
+
+    // ParseDouble also accepts "NaN" and "Infinity", which no region can use.
+    private double? ParseFinite(string name) =>
+        ParseDouble(name) is double value && double.IsFinite(value) ? value : null;
 
     private long? ParseLong(string name) =>
         long.TryParse(HttpContext.Request.QueryString[name], NumberStyles.Integer, CultureInfo.InvariantCulture, out long value)
